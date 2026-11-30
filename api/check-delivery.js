@@ -4,6 +4,7 @@ const DELHIVERY_TAT_URL =
   "https://track.delhivery.com/api/dc/expected_tat";
 const SHADOWFAX_PRODUCTION_URL = "https://dale.shadowfax.in/api";
 const DEFAULT_ORIGIN_PINCODE = "110029";
+const STOREFRONT_ORIGINS = ["https://shopmedlinks.com", "https://www.shopmedlinks.com"];
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8000;
 
@@ -19,13 +20,11 @@ function tokenHeader(token) {
 }
 
 function allowedOrigins() {
-  return String(
-    process.env.ALLOWED_ORIGINS ||
-      "https://shopmedlinks.com,https://www.shopmedlinks.com"
-  )
+  const configuredOrigins = String(process.env.ALLOWED_ORIGINS || "")
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean);
+  return [...new Set([...STOREFRONT_ORIGINS, ...configuredOrigins])];
 }
 
 function setCorsHeaders(request, response) {
@@ -161,6 +160,8 @@ function extractTatDays(data) {
   ];
 
   for (const value of candidates) {
+    if (typeof value !== "number" && typeof value !== "string") continue;
+    if (typeof value === "string" && !value.trim()) continue;
     const parsed = Number(value);
     if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }
@@ -391,11 +392,10 @@ export default async function handler(request, response) {
     return response.status(200).json(payload);
   }
 
-  const deliveryDate =
-    delhivery.tatDays !== null
-      ? calculateDeliveryDate(delhivery.tatDays)
-      : null;
   const primaryCarrier = shadowfax.available ? "Shadowfax" : "Delhivery";
+  // The Shadowfax serviceability response contains coverage and service tiers only.
+  const tatDays = primaryCarrier === "Delhivery" ? delhivery.tatDays : null;
+  const deliveryDate = tatDays === null ? null : calculateDeliveryDate(tatDays);
   const payload = {
     success: true,
     serviceable: true,
@@ -407,14 +407,14 @@ export default async function handler(request, response) {
     district: delhivery.district || null,
     state: delhivery.state || null,
     availableServices: shadowfax.available ? shadowfax.services : ["Express"],
-    tatDays: delhivery.tatDays,
+    tatDays,
     deliveryDateISO: deliveryDate ? isoDate(deliveryDate) : null,
     deliveryDateFormatted: deliveryDate
       ? formatDeliveryDate(deliveryDate)
       : null,
     useLocalEstimate: !deliveryDate,
     message: deliveryDate
-      ? `Delivery Available • Delivery by ${formatDeliveryDate(deliveryDate)}`
+      ? `Delivery Available • Estimated delivery ${formatDeliveryDate(deliveryDate)}`
       : "Delivery Available",
   };
 

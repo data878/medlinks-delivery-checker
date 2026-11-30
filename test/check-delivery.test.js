@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { testable } from "../api/check-delivery.js";
+import handler, { testable } from "../api/check-delivery.js";
 
 test("normalizes courier tokens without duplicating Token prefix", () => {
   assert.equal(testable.normalizeToken("Token abc123"), "abc123");
@@ -65,4 +65,53 @@ test("extracts a customer-friendly location from Delhivery postal data", () => {
     district: null,
     state: null,
   });
+});
+
+test("keeps Shadowfax coverage separate from Delhivery's transit time", async (t) => {
+  const keys = ["ALLOWED_ORIGINS", "SHADOWFAX_API_TOKEN", "DELHIVERY_API_TOKEN"];
+  const previous = keys.map((key) => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  process.env.ALLOWED_ORIGINS = "https://shopmedlinks.com";
+  process.env.SHADOWFAX_API_TOKEN = "test";
+  process.env.DELHIVERY_API_TOKEN = "test";
+
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.pathname.includes("serviceability")) {
+      const records = url.searchParams.get("pincodes") === "493118"
+        ? [{ code: 493118, services: ["Regular"] }]
+        : [];
+      return Response.json(records);
+    }
+    if (url.pathname.includes("expected_tat")) return Response.json({ tat: 3 });
+    return Response.json({ delivery_codes: [{ postal_code: { pre_paid: "Y" } }] });
+  });
+
+  for (const [pincode, carrier, tatDays] of [
+    ["493118", "Shadowfax", null],
+    ["493119", "Delhivery", 3],
+  ]) {
+    const headers = new Map();
+    const response = {
+      setHeader: headers.set.bind(headers),
+      status(code) {
+        assert.equal(code, 200);
+        return this;
+      },
+      json: (payload) => payload,
+    };
+    const result = await handler({
+      method: "GET",
+      headers: { origin: "https://www.shopmedlinks.com" },
+      query: { pincode },
+    }, response);
+
+    assert.equal(headers.get("Access-Control-Allow-Origin"), "https://www.shopmedlinks.com");
+    assert.equal(result.primaryCarrier, carrier);
+    assert.equal(result.tatDays, tatDays);
+    assert.equal(result.useLocalEstimate, tatDays === null);
+    assert.equal(Boolean(result.deliveryDateFormatted), tatDays !== null);
+  }
 });
